@@ -104,6 +104,215 @@ throw new Error (`GET /logs/aggregate returned an invalid response: ${JSON.strin
 }
 
 console.log("GET /logs/aggregate");
+
+
+
+const invalidCursor = Buffer.from(
+  JSON.stringify({
+    timestamp: logTimestamp.toISOString(),
+    id: "not-a-uuid",
+  }),
+).toString("base64url");
+
+const invalidCursorResponse = await fetch(
+  `${baseUrl}/logs?cursor=${encodeURIComponent(invalidCursor)}`,
+);
+
+if (invalidCursorResponse.status !== 400) {
+  throw new Error(
+    `Invalid cursor returned ${invalidCursorResponse.status} instead of 400`,
+  );
+}
+
+const invalidCursorBody =
+  await invalidCursorResponse.json();
+
+if (typeof invalidCursorBody.error !== "string") {
+  throw new Error(
+    `Invalid cursor response has the wrong shape: ${JSON.stringify(invalidCursorBody)}`,
+  );
+}
+
+console.log("GET /logs rejects invalid cursors");
+
+const partialBatchResponse = await fetch(
+  `${baseUrl}/logs`,
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      logs: [
+        {
+          timestamp: new Date().toISOString(),
+          level: "info",
+          service: "partial-batch-test",
+          message: "valid entry",
+          attributes: {},
+        },
+        {
+          timestamp: new Date().toISOString(),
+          level: "critical",
+          service: "partial-batch-test",
+          message: "invalid entry",
+          attributes: {},
+        },
+      ],
+    }),
+  },
+);
+
+if (partialBatchResponse.status !== 200) {
+  throw new Error(
+    `Partial batch returned ${partialBatchResponse.status} instead of 200`,
+  );
+}
+
+const partialBatchBody =
+  await partialBatchResponse.json();
+
+if (
+  partialBatchBody.accepted !== 1 ||
+  !Array.isArray(partialBatchBody.rejected) ||
+  partialBatchBody.rejected.length !== 1 ||
+  partialBatchBody.rejected[0].index !== 1 ||
+  typeof partialBatchBody.rejected[0].reason !== "string"
+) {
+  throw new Error(
+    `Partial batch returned an invalid response: ${JSON.stringify(partialBatchBody)}`,
+  );
+}
+
+console.log("POST /logs accepts valid entries and rejects invalid entries");
+
+const malformedJsonResponse = await fetch(
+  `${baseUrl}/logs`,
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: '{"logs": [',
+  },
+);
+
+if (malformedJsonResponse.status !== 400) {
+  throw new Error(
+    `Malformed JSON returned ${malformedJsonResponse.status} instead of 400`,
+  );
+}
+
+const malformedJsonBody =
+  await malformedJsonResponse.json();
+
+if (typeof malformedJsonBody.error !== "string") {
+  throw new Error(
+    `Malformed JSON response has the wrong shape: ${JSON.stringify(malformedJsonBody)}`,
+  );
+}
+
+console.log("POST /logs rejects malformed JSON");
+
+const rejectedBatchResponse = await fetch(
+  `${baseUrl}/logs`,
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      logs: [
+        {
+          timestamp: new Date().toISOString(),
+          level: "critical",
+          service: "rejected-batch-test",
+          message: "invalid level",
+          attributes: {},
+        },
+      ],
+    }),
+  },
+);
+
+if (rejectedBatchResponse.status !== 400) {
+  throw new Error(
+    `Fully rejected batch returned ${rejectedBatchResponse.status} instead of 400`,
+  );
+}
+
+const rejectedBatchBody =
+  await rejectedBatchResponse.json();
+
+if (
+  rejectedBatchBody.accepted !== 0 ||
+  !Array.isArray(rejectedBatchBody.rejected) ||
+  rejectedBatchBody.rejected.length !== 1 ||
+  rejectedBatchBody.rejected[0].index !== 0
+) {
+  throw new Error(
+    `Fully rejected batch returned an invalid response: ${JSON.stringify(rejectedBatchBody)}`,
+  );
+}
+
+console.log("POST /logs returns 400 when all entries are rejected");
+
+const invalidQueryCases = [
+  {
+    name: "unsupported level",
+    path: "/logs?level=critical",
+  },
+  {
+    name: "invalid timestamp",
+    path: "/logs?since=not-a-date",
+  },
+  {
+    name: "limit below minimum",
+    path: "/logs?limit=0",
+  },
+  {
+    name: "limit above maximum",
+    path: "/logs?limit=1001",
+  },
+  {
+    name: "until earlier than since",
+    path:
+      "/logs?since=2026-08-17T11%3A00%3A00Z&until=2026-08-17T10%3A00%3A00Z",
+  },
+  {
+    name: "unsupported aggregation bucket",
+    path:
+      "/logs/aggregate?since=2026-08-17T10%3A00%3A00Z&until=2026-08-17T11%3A00%3A00Z&bucket=10m",
+  },
+  {
+    name: "unsupported aggregation group",
+    path:
+      "/logs/aggregate?since=2026-08-17T10%3A00%3A00Z&until=2026-08-17T11%3A00%3A00Z&bucket=1m&group_by=message",
+  },
+];
+
+for (const invalidCase of invalidQueryCases) {
+  const invalidResponse = await fetch(
+    `${baseUrl}${invalidCase.path}`,
+  );
+
+  if (invalidResponse.status !== 400) {
+    throw new Error(
+      `${invalidCase.name} returned ${invalidResponse.status} instead of 400`,
+    );
+  }
+
+  const invalidBody = await invalidResponse.json();
+
+  if (typeof invalidBody.error !== "string") {
+    throw new Error(
+      `${invalidCase.name} returned the wrong response shape: ${JSON.stringify(invalidBody)}`,
+    );
+  }
+
+  console.log(`Rejects ${invalidCase.name}`);
+}
+
 }
 
 main().catch((error) => {
