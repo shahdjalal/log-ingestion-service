@@ -1,3 +1,9 @@
+import { isValidISO8601 } from "./validation.js";
+
+const uuidRegex =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+
 export interface LogCursor{
    timestamp: string;
    id: string;
@@ -30,6 +36,12 @@ export function decodeCursor(value: string): LogCursor | null{
    return null;
 }
 
+if (
+  !isValidISO8601(parsed.timestamp) ||
+  !uuidRegex.test(parsed.id)
+) {
+  return null;
+}
   return {
 
    timestamp: parsed.timestamp,
