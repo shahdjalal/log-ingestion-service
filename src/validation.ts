@@ -1,0 +1,130 @@
+export interface ValidationResult {
+valid: boolean;
+reason?: string;
+}
+
+
+export function isValidISO8601(value: string): boolean {
+  const iso8601Regex =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+  if (!iso8601Regex.test(value)) {
+    return false;
+  }
+
+  const date = new Date(value);
+
+  return !Number.isNaN(date.getTime());
+}
+
+
+const allowedLevels = ["debug", "info", "warn", "error"];
+
+export function validateLog(log: unknown): ValidationResult{
+ if  (typeof log !== "object" || log === null || Array.isArray(log)) {
+
+   return{
+    valid: false,
+    reason: "log entry must be an object",
+
+  };
+
+}
+
+ const entry = log as Record<string, unknown>;
+ if (typeof entry.timestamp !== "string") {
+
+  return{
+   valid: false,
+   reason: "timestamp is required",
+  };
+}
+
+if (!isValidISO8601(entry.timestamp)) {
+  return {
+    valid: false,
+    reason: "invalid timestamp",
+  };
+}
+
+ const parsedTimestamp = new Date(entry.timestamp);
+
+ if(Number.isNaN(parsedTimestamp.getTime())){
+
+
+  return{
+   valid: false,
+   reason: "invalid timestamp",
+  };
+
+ }
+
+ const fiveMinutesFromNow = Date.now() + 5 *60 * 1000;
+ if (parsedTimestamp.getTime() > fiveMinutesFromNow) {
+
+   return{
+   valid: false,
+   reason: "timestamp must not be more than five minutes in the future",
+  };
+
+ }
+
+ if(typeof entry.level !== "string" || !allowedLevels.includes(entry.level)){
+ return{
+   valid: false,
+   reason: `invalid level: '${String(entry.level)}'`,
+ };
+}
+
+
+ if (typeof entry.service !== "string" || entry.service.trim() === "") {
+ return{
+   valid: false,
+   reason: "service must be non-empty string",
+ };
+}
+
+ if (typeof entry.message !== "string" ||  entry.message.trim() === ""){
+
+ return{
+   valid: false,
+   reason: "message must be non-empty string",
+ };
+}
+
+
+ if(entry.attributes !== undefined){
+  if(
+   typeof entry.attributes !== "object" ||
+   entry.attributes === null ||
+   Array.isArray(entry.attributes)
+ ){
+
+ return{
+   valid: false,
+   reason: "attributes must be a flat object",
+ };
+}
+
+ const attributes = entry.attributes as Record<string, unknown>;
+
+ for (const value of Object.values(attributes)){
+  if(
+         typeof value !== "string" &&
+        typeof value !== "number" &&
+        typeof value !== "boolean"
+
+ ){
+   return{
+   valid: false,
+   reason: "attribute values must be strings, number, or booleans",
+ };
+}
+
+}
+}
+
+return{
+valid: true,
+};
+}
