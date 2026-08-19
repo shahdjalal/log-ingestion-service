@@ -1,5 +1,4 @@
-import { sql } from "drizzle-orm";
-import { db } from "./db/index.js";
+import { pool } from "./db/index.js";
 import type { LogInput } from "./types.js";
 
 interface PendingRequest {
@@ -188,10 +187,29 @@ class IngestionBatcher {
     }
   }
 
-  private async insertLogs(logEntries: LogInput[]): Promise<void> {
-    const batchPayload = JSON.stringify(logEntries);
+private async insertLogs(logEntries: LogInput[]): Promise<void> {
+  const timestamps = logEntries.map(
+    (logEntry) => logEntry.timestamp,
+  );
 
-    await db.execute(sql`
+  const levels = logEntries.map(
+    (logEntry) => logEntry.level,
+  );
+
+  const services = logEntries.map(
+    (logEntry) => logEntry.service,
+  );
+
+  const messages = logEntries.map(
+    (logEntry) => logEntry.message,
+  );
+
+  const attributes = logEntries.map((logEntry) =>
+    JSON.stringify(logEntry.attributes ?? {}),
+  );
+
+  await pool.query(
+    `
       INSERT INTO logs (
         "timestamp",
         "level",
@@ -200,22 +218,34 @@ class IngestionBatcher {
         "attributes"
       )
       SELECT
-        batch.timestamp::timestamptz,
-        batch.level::log_level,
+        batch.timestamp,
+        batch.level,
         batch.service,
         batch.message,
-        COALESCE(batch.attributes, '{}'::jsonb)
-      FROM jsonb_to_recordset(
-        ${batchPayload}::jsonb
+        batch.attributes
+      FROM unnest(
+        $1::timestamptz[],
+        $2::log_level[],
+        $3::text[],
+        $4::text[],
+        $5::jsonb[]
       ) AS batch(
-        timestamp text,
-        level text,
-        service text,
-        message text,
-        attributes jsonb
+        timestamp,
+        level,
+        service,
+        message,
+        attributes
       )
-    `);
-  }
+    `,
+    [
+      timestamps,
+      levels,
+      services,
+      messages,
+      attributes,
+    ],
+  );
+}
 }
 
 export const ingestionBatcher = new IngestionBatcher();
