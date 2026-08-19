@@ -5,6 +5,10 @@ import { isValidISO8601 , validateLog } from "../validation.js";
 import type { LogInput } from "../types.js";
 import {ilike, sql, or, desc , and ,eq ,gte ,lt } from "drizzle-orm";
 import { decodeCursor, encodeCursor } from "../cursor.js";
+import {
+  ingestionBatcher,
+  IngestionQueueFullError,
+} from "../ingestion-batcher.js";
 
 const router = Router();
 
@@ -49,32 +53,23 @@ router.post("/",async (req, res) => {
 }
 
 
-const batchPayload = JSON.stringify(validLogs);
+try {
+  await ingestionBatcher.enqueue(validLogs);
+} catch (error) {
+  if (error instanceof IngestionQueueFullError) {
+    res.set("Retry-After", "1");
 
-await db.execute(sql`
-  INSERT INTO logs (
-    "timestamp",
-    "level",
-    "service",
-    "message",
-    "attributes"
-  )
-  SELECT
-    batch.timestamp::timestamptz,
-    batch.level::log_level,
-    batch.service,
-    batch.message,
-    COALESCE(batch.attributes, '{}'::jsonb)
-  FROM jsonb_to_recordset(
-    ${batchPayload}::jsonb
-  ) AS batch(
-    timestamp text,
-    level text,
-    service text,
-    message text,
-    attributes jsonb
-  )
-`);
+    return res.status(503).json({
+      error: "ingestion queue is full",
+    });
+  }
+
+  console.error("Failed to ingest logs", error);
+
+  return res.status(500).json({
+    error: "failed to ingest logs",
+  });
+}
 
  return res.status(200).json({
   accepted: validLogs.length,
