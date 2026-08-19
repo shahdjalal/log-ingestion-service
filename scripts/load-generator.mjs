@@ -1,6 +1,6 @@
 const baseUrl = process.env.BASE_URL ?? "http://localhost:8080";
 
-function readPsitiveInteger(name,  defaultValue){
+function readPositiveInteger(name,  defaultValue){
  const value = Number(process.env[name] ?? defaultValue);
 
  if(!Number.isInteger(value) || value <=0){
@@ -11,24 +11,24 @@ function readPsitiveInteger(name,  defaultValue){
  return value;
 }
 
-const totalLogs = readPsitiveInteger(
+const totalLogs = readPositiveInteger(
  "TOTAL_LOGS",
  10_000,
 );
 
-const batchSize = readPsitiveInteger(
+const batchSize = readPositiveInteger(
  "BATCH_SIZE",
  200,
 );
 
-const concurrency = readPsitiveInteger(
+const concurrency = readPositiveInteger(
  "CONCURRENCY",
  10,
 );
 
 const levels = ["debug", "info", "warn", "error"];
 
-const services = ["auth", "checkout", "payments", "oreders", "notifications",];
+const services = ["auth", "checkout", "payments", "orders", "notifications",];
 
 function createLog(index) {
  return{
