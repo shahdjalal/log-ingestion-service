@@ -23,7 +23,7 @@ function readPositiveInteger(
 
 const flushIntervalMs = readPositiveInteger(
   "INGEST_BATCH_INTERVAL_MS",
-  100,
+  500,
 );
 
 const maxBatchLogs = readPositiveInteger(
