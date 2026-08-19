@@ -245,7 +245,7 @@ Default settings:
 
 | Variable | Default | Meaning |
 |---|---:|---|
-| `INGEST_BATCH_INTERVAL_MS` | `5` | Maximum batching delay |
+| `INGEST_BATCH_INTERVAL_MS` | `100` | Maximum batching delay |
 | `INGEST_BATCH_MAX_LOGS` | `5000` | Maximum target logs per database write |
 | `INGEST_QUEUE_MAX_LOGS` | `50000` | Maximum queued logs before backpressure |
 | `DB_POOL_MAX` | `10` | PostgreSQL connection-pool size |
