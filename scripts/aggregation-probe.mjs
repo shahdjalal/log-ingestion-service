@@ -2,10 +2,32 @@ const baseUrl = process.env.BASE_URL ?? "http://localhost:8080";
 
 const durationSeconds = Number(process.env.DURATION_SECONDS ?? 60,);
 
+const lookbackDays = Number(
+  process.env.LOOKBACK_DAYS ?? 30,
+);
+
+const bucket = process.env.BUCKET ?? "1h";
+const allowedBuckets = ["1m", "5m", "1h", "1d"];
+
+if (!allowedBuckets.includes(bucket)) {
+  throw new Error(
+    "BUCKET must be one of: 1m, 5m, 1h, 1d",
+  );
+}
+
 const requestIntervalMs = 1_000;
 
 if(!Number.isInteger(durationSeconds) || durationSeconds <= 0){
 throw new Error("DURATION_SECONDS must be a positive integer",);
+}
+
+if (
+  !Number.isInteger(lookbackDays) ||
+  lookbackDays <= 0
+) {
+  throw new Error(
+    "LOOKBACK_DAYS must be a positive integer",
+  );
 }
 
 function delay(milliseconds){
@@ -28,10 +50,13 @@ return sortValues[index];
 async function main() {
  const testStartedAt = Date.now();
  const testEndsAt = testStartedAt + durationSeconds * 1_000;
- const since = new Date(testStartedAt - 60_000, ).toISOString();
+const since = new Date(
+  testStartedAt -
+    lookbackDays * 24 * 60 * 60 * 1_000,
+).toISOString();
  const until = new Date(testEndsAt + 60_000, ).toISOString();
 
- const parameters = new URLSearchParams({ since, until, bucket: "1m", group_by: "service",})
+ const parameters = new URLSearchParams({ since, until, bucket, group_by: "service",})
 
  const url = `${baseUrl}/logs/aggregate?${parameters}`;
 
@@ -44,9 +69,11 @@ async function main() {
   console.log("Aggregation probe configuration:");
   console.log(`Base URL: ${baseUrl}`);
   console.log(`Duration: ${durationSeconds} seconds`);
-  console.log("Query rate: 1 request/second");
+console.log(`Lookback: ${lookbackDays} days`);  
+console.log("Query rate: 1 request/second");
   console.log(`Since: ${since}`);
   console.log(`Until: ${until}`);
+console.log(`Bucket: ${bucket}`);
 
 while (Date.now() < testEndsAt) {
  const waitTime = nextRequestAt - Date.now();

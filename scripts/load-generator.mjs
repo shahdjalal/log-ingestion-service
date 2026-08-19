@@ -26,13 +26,40 @@ const concurrency = readPositiveInteger(
  10,
 );
 
+const datasetDays = readPositiveInteger(
+  "DATASET_DAYS",
+  30,
+);
+
+const dayMilliseconds = 24 * 60 * 60 * 1_000;
+const retentionSafetyMilliseconds = 15 * 60 * 1_000;
+const datasetEndTimestamp = Date.now();
+
+const datasetSpanMilliseconds = Math.max(
+  0,
+  datasetDays * dayMilliseconds -
+    retentionSafetyMilliseconds,
+);
+
 const levels = ["debug", "info", "warn", "error"];
 
 const services = ["auth", "checkout", "payments", "orders", "notifications",];
 
 function createLog(index) {
+const timestampOffset =
+  totalLogs <= 1
+    ? datasetSpanMilliseconds
+    : Math.floor(
+        (index / (totalLogs - 1)) *
+          datasetSpanMilliseconds,
+      );
  return{
-  timestamp: new Date().toISOString(),
+
+timestamp: new Date(
+  datasetEndTimestamp -
+    datasetSpanMilliseconds +
+    timestampOffset,
+).toISOString(),
   level: levels[index % levels.length],
   service: services[index % services.length],
   message: `load test message ${index}`,
