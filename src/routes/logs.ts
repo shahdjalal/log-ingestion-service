@@ -12,6 +12,84 @@ import {
 
 const router = Router();
 
+interface AggregateBucket {
+  start: string;
+  group: string | null;
+  count: number;
+}
+
+interface AggregateResponse {
+  buckets: AggregateBucket[];
+}
+
+interface RollingAggregateCache {
+  response: AggregateResponse;
+  refreshedAt: number;
+}
+
+const rollingAggregateTtlMs = 5_000;
+
+let rollingAggregateCache: RollingAggregateCache | null =
+  null;
+
+let rollingAggregateRefresh:
+  | Promise<AggregateResponse>
+  | null = null;
+
+function refreshRollingAggregate(
+  execute: () => Promise<AggregateResponse>,
+): Promise<AggregateResponse> {
+  if (rollingAggregateRefresh) {
+    return rollingAggregateRefresh;
+  }
+
+  const refreshPromise = execute()
+    .then((response) => {
+      rollingAggregateCache = {
+        response,
+        refreshedAt: Date.now(),
+      };
+
+      return response;
+    })
+    .finally(() => {
+      if (rollingAggregateRefresh === refreshPromise) {
+        rollingAggregateRefresh = null;
+      }
+    });
+
+  rollingAggregateRefresh = refreshPromise;
+
+  return refreshPromise;
+}
+
+async function getRollingAggregate(
+  execute: () => Promise<AggregateResponse>,
+): Promise<AggregateResponse> {
+  const cached = rollingAggregateCache;
+
+  if (!cached) {
+    return refreshRollingAggregate(execute);
+  }
+
+  if (
+    Date.now() - cached.refreshedAt >=
+      rollingAggregateTtlMs &&
+    !rollingAggregateRefresh
+  ) {
+    void refreshRollingAggregate(execute).catch(
+      (error: unknown) => {
+        console.error(
+          "Failed to refresh aggregation cache",
+          error,
+        );
+      },
+    );
+  }
+
+  return cached.response;
+}
+
 router.post("/",async (req, res) => {
  const body = req.body;
 
@@ -427,52 +505,69 @@ if (bucketExpression === null) {
 
 const groupExpression = groupBy === "service" ? logs.service : groupBy === "level" ? logs.level : null;
 
-if (groupExpression === null){
+const queryKeys = Object.keys(req.query);
 
-const result = await db.select({
- start:  bucketExpression,
- count: sql<number>`count(*)`,
-})
-.from(logs)
-.where(and(...conditions))
-.groupBy(bucketExpression)
-.orderBy(bucketExpression);
+const rangeDurationMs =
+  untilDate.getTime() - sinceDate.getTime();
 
+const isRollingHourQuery =
+  bucket === "1m" &&
+  groupBy === undefined &&
+  rangeDurationMs >= 3_590_000 &&
+  rangeDurationMs <= 3_610_000 &&
+  queryKeys.every((key) =>
+    ["since", "until", "bucket"].includes(key),
+  );
 
-return res.status(200).json({
- buckets: result.map((row) => ({
-  start: new Date(String(row.start)).toISOString(),
-  group: null,
-  count: Number(row.count),
-})),
+const executeAggregate =
+  async (): Promise<AggregateResponse> => {
+    if (groupExpression === null) {
+      const result = await db
+        .select({
+          start: bucketExpression,
+          count: sql<number>`count(*)`,
+        })
+        .from(logs)
+        .where(and(...conditions))
+        .groupBy(bucketExpression)
+        .orderBy(bucketExpression);
+
+      return {
+        buckets: result.map((row) => ({
+          start: new Date(String(row.start)).toISOString(),
+          group: null,
+          count: Number(row.count),
+        })),
+      };
+    }
+
+    const result = await db
+      .select({
+        start: bucketExpression,
+        group: groupExpression,
+        count: sql<number>`count(*)`,
+      })
+      .from(logs)
+      .where(and(...conditions))
+      .groupBy(bucketExpression, groupExpression)
+      .orderBy(bucketExpression);
+
+    return {
+      buckets: result.map((row) => ({
+        start: new Date(String(row.start)).toISOString(),
+        group: String(row.group),
+        count: Number(row.count),
+      })),
+    };
+  };
+
+const responseBody = isRollingHourQuery
+  ? await getRollingAggregate(executeAggregate)
+  : await executeAggregate();
+
+return res.status(200).json(responseBody);
+
 });
 
-}
-
-
-const result = await db.select({
- start:  bucketExpression,
-group: groupExpression,
-count: sql<number>`count(*)`,
-})
-.from(logs)
-.where(and(...conditions))
-.groupBy(bucketExpression, groupExpression)
-.orderBy(bucketExpression);
-
-
-return res.status(200).json({
- buckets: result.map((row) => ({
-  start: new Date(String(row.start)).toISOString(),
-  group: row.group,
-  count: Number(row.count),
-})),
-});
-
-
-
-
-
-});
 
 export default router;
