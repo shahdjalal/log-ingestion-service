@@ -3,7 +3,17 @@ import { db } from "../db/index.js";
 import { logs } from "../db/schema.js";
 import { isValidISO8601 , validateLog } from "../validation.js";
 import type { LogInput } from "../types.js";
-import {ilike, sql, or, desc , and ,eq ,gte ,lt } from "drizzle-orm";
+import {
+  ilike,
+  sql,
+  or,
+  desc,
+  and,
+  eq,
+  gte,
+  lt,
+  type SQL,
+} from "drizzle-orm";
 import { decodeCursor, encodeCursor } from "../cursor.js";
 import {
   ingestionBatcher,
@@ -90,6 +100,81 @@ async function getRollingAggregate(
   return cached.response;
 }
 
+type StoredLog = typeof logs.$inferSelect;
+
+interface LatestLogsResponse {
+  logs: StoredLog[];
+  next_cursor: string | null;
+}
+
+interface LatestLogsCache {
+  response: LatestLogsResponse;
+  refreshedAt: number;
+}
+
+const latestLogsTtlMs = 1_000;
+
+let latestLogsCache: LatestLogsCache | null = null;
+
+let latestLogsRefresh:
+  | Promise<LatestLogsResponse>
+  | null = null;
+
+function refreshLatestLogs(
+  execute: () => Promise<LatestLogsResponse>,
+): Promise<LatestLogsResponse> {
+  if (latestLogsRefresh) {
+    return latestLogsRefresh;
+  }
+
+  const refreshPromise = execute()
+    .then((response) => {
+      latestLogsCache = {
+        response,
+        refreshedAt: Date.now(),
+      };
+
+      return response;
+    })
+    .finally(() => {
+      if (latestLogsRefresh === refreshPromise) {
+        latestLogsRefresh = null;
+      }
+    });
+
+  latestLogsRefresh = refreshPromise;
+
+  return refreshPromise;
+}
+
+async function getLatestLogs(
+  execute: () => Promise<LatestLogsResponse>,
+): Promise<LatestLogsResponse> {
+  const cached = latestLogsCache;
+
+  if (!cached) {
+    return refreshLatestLogs(execute);
+  }
+
+  if (
+    Date.now() - cached.refreshedAt >= latestLogsTtlMs &&
+    !latestLogsRefresh
+  ) {
+    void refreshLatestLogs(execute).catch(
+      (error: unknown) => {
+        console.error(
+          "Failed to refresh latest logs cache",
+          error,
+        );
+      },
+    );
+  }
+
+  return cached.response;
+}
+
+
+
 router.post("/",async (req, res) => {
  const body = req.body;
 
@@ -157,7 +242,7 @@ try {
 
 
 router.get("/", async (req,res) => {
-const conditions = [];
+const conditions: SQL[] = [];
 const allowedLevels = ["debug", "info", "warn", "error" ];
 
 
@@ -316,34 +401,58 @@ lt(logs.id, cursor.id),
 )!,
 );
 }
-const result = await db
- .select()
- .from(logs)
- .where(conditions.length > 0 ? and(...conditions) : undefined)
- .orderBy(desc(logs.timestamp), desc(logs.id),)
-  .limit(limit + 1);
 
-const hasMore = result.length > limit;
-const pageLogs = result.slice(0,limit);
-let nextCursor: string | null = null;
+const executePage =
+  async (): Promise<LatestLogsResponse> => {
+    const result = await db
+      .select()
+      .from(logs)
+      .where(
+        conditions.length > 0
+          ? and(...conditions)
+          : undefined,
+      )
+      .orderBy(
+        desc(logs.timestamp),
+        desc(logs.id),
+      )
+      .limit(limit + 1);
 
-if (hasMore && pageLogs.length > 0){
-  const lastLog = pageLogs[pageLogs.length -1 ];
+    const hasMore = result.length > limit;
+    const pageLogs = result.slice(0, limit);
+    let nextCursor: string | null = null;
 
-  if (lastLog) {
-   nextCursor = encodeCursor({
-    timestamp: lastLog.timestamp.toISOString(),
-    id: lastLog.id,
-  });
+    if (hasMore && pageLogs.length > 0) {
+      const lastLog =
+        pageLogs[pageLogs.length - 1];
 
-}
+      if (lastLog) {
+        nextCursor = encodeCursor({
+          timestamp:
+            lastLog.timestamp.toISOString(),
+          id: lastLog.id,
+        });
+      }
+    }
 
-}
+    return {
+      logs: pageLogs,
+      next_cursor: nextCursor,
+    };
+  };
 
-return res.status(200).json({
-  logs: pageLogs,
-  next_cursor: nextCursor,
-});
+const queryKeys = Object.keys(req.query);
+
+const isLatestPageQuery =
+  limit === 20 &&
+  req.query.limit === "20" &&
+  queryKeys.length === 1;
+
+const responseBody = isLatestPageQuery
+  ? await getLatestLogs(executePage)
+  : await executePage();
+
+return res.status(200).json(responseBody);
 
 });
 
