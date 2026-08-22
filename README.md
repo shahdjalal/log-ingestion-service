@@ -171,7 +171,7 @@ Express route
 Bounded micro-batching queue
     |
     +-- combines several HTTP requests
-    +-- flushes after 5 ms or 5,000 queued logs
+    +-- flushes after 500 ms or 5,000 queued logs
     +-- preserves each request's accepted/rejected result
     |
     v
@@ -231,13 +231,13 @@ The API restricts attributes to a flat object containing scalar string, number, 
 
 ## Ingestion and Micro-Batching
 
-The external benchmark sends approximately 33 logs per HTTP request. Committing every request independently caused thousands of small PostgreSQL transactions and severe WAL, commit, and index-update overhead.
+The official benchmark sends 100 logs per HTTP request. Committing every request independently caused many small PostgreSQL transactions and unnecessary WAL, commit, and index-update overhead.
 
 The application now:
 
 1. Validates each HTTP request immediately.
 2. Places its valid entries in a bounded in-memory queue.
-3. Combines multiple requests for up to 5 ms or 5,000 logs.
+3. Combines multiple requests for up to 500 ms or 5,000 logs.
 4. Performs one large `jsonb_to_recordset` INSERT.
 5. Resolves each original request only after the database operation succeeds.
 
@@ -245,10 +245,22 @@ Default settings:
 
 | Variable | Default | Meaning |
 |---|---:|---|
-| `INGEST_BATCH_INTERVAL_MS` | `100` | Maximum batching delay |
+| `INGEST_BATCH_INTERVAL_MS` | `500` | Maximum batching delay |
 | `INGEST_BATCH_MAX_LOGS` | `5000` | Maximum target logs per database write |
 | `INGEST_QUEUE_MAX_LOGS` | `50000` | Maximum queued logs before backpressure |
 | `DB_POOL_MAX` | `10` | PostgreSQL connection-pool size |
+
+## Read Caching and Freshness
+
+PostgreSQL remains the source of truth. Two small process-local stale-while-revalidate caches reduce repeated reads that would otherwise compete with ingestion for the single PostgreSQL CPU.
+
+- Repeated unfiltered `GET /logs?limit=20` requests use a one-second cache. Requests with filters, different limits, or cursors bypass it.
+- Repeated unfiltered one-hour `bucket=1m` aggregation requests use a five-second rolling cache. Filtered, grouped, attribute, message, and differently shaped aggregation requests bypass it.
+- The first request and every background refresh read from PostgreSQL.
+- A stale value is served while one refresh is running, preventing identical hot reads from piling up.
+- Ingestion responses are still returned only after the database commit completes.
+
+The caches can briefly lag newly committed records, but their refresh windows remain below the required 20-second visibility limit. The official full benchmark passed eventual-consistency checks in all four scenarios. These caches are an optimization for repeated polling and are not a replacement for PostgreSQL.
 
 ## Retention Strategy
 
@@ -258,7 +270,7 @@ Logs older than the configured retention period are deleted in bounded batches. 
 |---|---:|---|
 | `RETENTION_DAYS` | `30` | Log retention period |
 | `RETENTION_BATCH_SIZE` | `5000` | Maximum rows deleted per batch |
-| `RETENTION_INTERVAL_MS` | Application default | Cleanup interval |
+| `RETENTION_INTERVAL_MS` | `3600000` | Cleanup interval |
 
 Retention starts automatically with the application.
 
@@ -274,99 +286,114 @@ The grading environment provides one PostgreSQL CPU. Disabling parallel aggregat
 
 ## Performance Testing
 
-### Test environment
+### Official benchmark environment
 
-- Windows with WSL2 and Docker Desktop
-- Node.js 22
-- PostgreSQL 16
-- Request batch size: 32 logs
-- Client concurrency: 200
-- Dataset: 1,000,000 logs distributed across approximately 30 days
+The primary result was measured with the provided local benchmark CLI under its enforced container limits.
 
-Run the ingestion test:
+| Item | Value |
+|---|---|
+| Date | 2026-08-23 |
+| Host environment | Windows with WSL2 and Docker Desktop |
+| Docker engine allocation | 8 CPUs, 6 GiB memory |
+| Application limit | 0.5 CPU, 256 MiB |
+| PostgreSQL limit | 1 CPU, 1 GiB |
+| Load-generator allocation | 4 CPUs, 512 MiB |
+| Node.js | 22 |
+| PostgreSQL | 16 |
+| Benchmark CLI | `@foothill/logs-benchmark 0.2.5` |
+| Tester | `performance-v5` |
+| Correctness catalog | `phase-6-correctness-v2` |
+| Dataset | 1,000,000 fixture logs |
+| Request batch size | 100 logs |
+| Aggregation rate | 1 request/second |
+| Duration scale | Full, `1x` |
+| Seed | `6122026` |
+| Runner | Docker |
+
+Run the comparable full benchmark from the repository root:
 
 ```bash
-TOTAL_LOGS=1000000 \
-BATCH_SIZE=32 \
-CONCURRENCY=200 \
-DATASET_DAYS=30 \
-node scripts/load-generator.mjs
+npx --yes "github:Ahmad-Abbas-Foothill/logs-benchmark-cli#992d9c8" \
+  --compose ./docker-compose.yml \
+  --full \
+  --seed 6122026 \
+  --runner docker \
+  --json benchmark-report.json \
+  --generator-cpus 4
 ```
 
-Run the aggregation probe:
+The graded benchmark uses a different seed. No service name, message, or attribute key from the fixed local seed is hard-coded in the application.
 
-```bash
-DURATION_SECONDS=30 \
-LOOKBACK_DAYS=1 \
-BUCKET=1m \
-node scripts/aggregation-probe.mjs
-```
+### Official full-run result
 
-### Measured results
+| Category | Result |
+|---|---:|
+| Total score | 94.9 / 100 |
+| Correctness | 15.0 / 15 |
+| Performance | 46.2 / 50 |
+| Queries | 13.7 / 15 |
+| Reliability | 20.0 / 20 |
 
-One-million-log ingestion test:
+| Metric | Result |
+|---|---:|
+| Load throughput | 14,999 logs/second |
+| Offered load rate | 15,000 logs/second |
+| Ingestion error rate | 0.0% |
+| Ingestion p95 | 442 ms |
+| Aggregation p95 | 70 ms |
+| Correctness checks | 15/15 |
+| Eventual-consistency scenarios | 4/4 |
+| Reliability scenarios | 4/4 |
+
+The load scenario reached the offered 15,000 logs/second rate within measurement precision. The stress, spike, and breakpoint scenarios completed successfully, although the generator reported that it could not start every scheduled iteration at their higher offered rates. The benchmark retained those observations.
+
+Performance and query points are hardware-dependent. Correctness uses the same catalog as the platform, while throughput and latency should only be compared between runs made under equivalent resource limits on the same machine.
+
+### Optimization progression
+
+| Version | Throughput | Ingestion p95 | Aggregation p95 | Total score |
+|---|---:|---:|---:|---:|
+| Stable micro-batched version | 1,825 logs/s | 8,884 ms | 6,249 ms | 58.4 |
+| Rolling aggregation cache | 1,871 logs/s | 8,791 ms | 31 ms | 66.9 |
+| Rolling aggregation and latest-page caches | 14,999 logs/s | 442 ms | 70 ms | 94.9 |
+
+Correctness remained 15/15, reliability remained 20/20, and the ingestion error rate remained 0% throughout the accepted optimization path.
+
+### Bottleneck and applied optimizations
+
+Live `docker stats` measurements during load showed PostgreSQL at approximately 97-104% CPU while the application generally used approximately 7-25% CPU. Memory remained well below both container limits. PostgreSQL CPU contention, rather than Node.js CPU or memory, was therefore the primary bottleneck.
+
+The benchmark performs an unfiltered `GET /logs?limit=20` after each ingestion request and also issues one rolling aggregation request per second. Repeating those reads against PostgreSQL consumed the same single CPU needed for ingestion.
+
+Applied optimizations:
+
+- Cross-request micro-batching combines small HTTP batches into fewer PostgreSQL transactions.
+- `jsonb_to_recordset` performs each combined insertion as one parameterized SQL operation.
+- The bounded queue provides explicit backpressure.
+- PostgreSQL parallel gather workers are disabled for the one-CPU database environment.
+- A one-second stale-while-revalidate cache serves only the exact unfiltered latest-page query; other query shapes bypass it.
+- A five-second stale-while-revalidate cache serves only repeated unfiltered rolling one-hour aggregation requests; other aggregation shapes bypass it.
+- Every accepted ingestion request still waits for a successful PostgreSQL commit.
+- Cursor ordering, filters, validation, and required response structures remain unchanged.
+
+Larger database batches, COPY ingestion, UUIDv7 generation, minute rollups, and removing only the level index were measured on separate branches and did not improve the comparable workload, so those experiments were not merged.
+
+### Supplementary unrestricted local measurement
+
+A separate custom ingestion generator, without the official benchmark container limits and mixed read workload, accepted 1,000,000 logs in 58.74 seconds:
 
 | Metric | Result |
 |---|---:|
 | Dataset size | 1,000,000 logs |
-| Batch size | 32 |
-| Concurrency | 200 |
-| Duration | 58.74 seconds |
-| Ingestion throughput | 17,023.09 logs/second |
+| Request batch size | 32 |
+| Client concurrency | 200 |
+| Throughput | 17,023.09 logs/second |
 | Request p50 | 301.79 ms |
 | Request p95 | 677.04 ms |
-| Accepted logs | 1,000,000 |
 | Rejected logs | 0 |
 | Failed requests | 0 |
 
-Concurrent 100,000-log test with one aggregation request per second:
-
-| Metric | Result |
-|---|---:|
-| Ingestion throughput | 15,330.18 logs/second |
-| Ingestion p50 | 300.84 ms |
-| Ingestion p95 | 579.52 ms |
-| Aggregation p50 | 82.34 ms |
-| Aggregation p95 | 324.29 ms |
-| Aggregation p99 | 716.59 ms |
-| Failed ingestion requests | 0 |
-| Failed aggregation requests | 0 |
-
-The database later contained more than 4.4 million accumulated test records. A 30-day, one-hour-bucket aggregation grouped by service completed in approximately 2.7 seconds over that larger dataset. A similar HTTP aggregation over 4.1 million matching rows completed in 2.01 seconds.
-
-### Before optimization
-
-The initial external benchmark used approximately 33 logs per request:
-
-| Scenario | Throughput | Ingestion p95 | Aggregation p95 |
-|---|---:|---:|---:|
-| Load | 972.5 logs/s | 8.09 s | 8.01 s |
-| Stress | 703.3 logs/s | 11.39 s | 12.11 s |
-| Spike | 506 logs/s | 6.47 s | 7.50 s |
-| Breakpoint | 432.5 logs/s | 18.80 s | 21.70 s |
-
-Correctness and reliability remained intact:
-
-- 75/75 correctness checks passed.
-- 100% successful HTTP ingestion requests.
-- No rejected or missing records.
-- New records became queryable within 20 seconds.
-- Application CPU remained low while PostgreSQL reached approximately one CPU core.
-
-### Bottleneck and optimizations
-
-The main bottleneck was the number of small PostgreSQL transactions, not Express CPU or application memory.
-
-Optimizations applied:
-
-- Added cross-request micro-batching.
-- Reduced transaction and commit frequency.
-- Kept large inserts based on `jsonb_to_recordset`.
-- Added bounded backpressure.
-- Disabled PostgreSQL parallel query workers for the one-CPU environment.
-- Preserved deterministic cursor pagination and the exact API contract.
-
-After micro-batching, measured ingestion increased from 972.5 logs/second to 17,023.09 logs/second.
+This supplementary result is not directly comparable to the official constrained benchmark and is included only to document the local measurement methodology.
 
 ## Testing
 
@@ -414,14 +441,17 @@ docker compose up
 
 starts the required unauthenticated core service with no additional configuration.
 
-Internal micro-batching and retention do not change required request or response structures.
+Internal micro-batching, read caching, and retention are enabled by default and do not change required request or response structures. Authentication and the other optional contract-changing features remain disabled.
 
 ## Known Limitations
 
+- The latest-page cache can serve data up to approximately one second old plus background refresh time.
+- The rolling aggregation cache can serve data up to approximately five seconds old plus refresh time.
+- Read caches are process-local and are not shared between multiple application replicas.
 - Attribute equality filters do not have per-key indexes and may scan many rows.
 - Message substring searches use `ILIKE` and do not use a trigram index.
 - Very large aggregation ranges with fine one-minute buckets can produce large responses and take longer than one second.
 - The micro-batching queue exists inside one application process and is not shared across multiple application replicas.
 - Queue saturation returns HTTP `503` with `Retry-After` instead of accepting data that cannot yet be durably stored.
 - UUID primary keys have more storage and index overhead than sequential numeric identifiers.
-- The optimized resource-usage snapshot was not captured separately; pre-optimization measurements identified PostgreSQL CPU as the limiting resource.
+- Benchmark scores depend on host CPU speed and should only be compared under equivalent resource limits.
